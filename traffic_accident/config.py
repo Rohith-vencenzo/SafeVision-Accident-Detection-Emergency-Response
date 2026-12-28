@@ -20,9 +20,12 @@ class InferenceConfig:
     device: str = "cpu"
     max_frames: int | None = None
     cpu_threads: int = 4
+    normalize_contrast: bool = False
 
     def validate(self) -> None:
         """Reject invalid resource controls before opening videos or models."""
+        if type(self.normalize_contrast) is not bool:
+            raise SetupError("inference.normalize_contrast must be boolean.")
         if (isinstance(self.confidence, bool) or not isinstance(self.confidence, (int, float))
                 or not math.isfinite(self.confidence) or not 0 < self.confidence <= 1):
             raise SetupError("confidence must be finite and greater than 0, up to 1.")
@@ -65,9 +68,12 @@ class DecisionConfig:
     min_consecutive_frames: int = 3
     max_sample_gap_seconds: float = 0.5
     event_gap_seconds: float = 1.0
+    spatial_consistency: bool = False
 
     def validate(self) -> None:
         """Require multi-frame evidence even if the user relaxes other thresholds."""
+        if type(self.spatial_consistency) is not bool:
+            raise SetupError("decision.spatial_consistency must be boolean.")
         for key in ("support_confidence", "min_positive_ratio"):
             value = getattr(self, key)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 < value <= 1:
@@ -228,8 +234,12 @@ def load_config(config_path: Path | None = None, *, root: Path = PROJECT_ROOT) -
         for other in protected + writable[index + 1:]:
             if target.is_relative_to(other) or other.is_relative_to(target):
                 raise SetupError("Output, incident, and log directories must be separate from inputs/models and each other.")
+    if isinstance(data.get("inference"), dict):
+        data["inference"].setdefault("normalize_contrast", False)
     inference = InferenceConfig(**_keys(data["inference"], set(asdict(InferenceConfig())), "inference")) if "inference" in data else InferenceConfig()
     video = VideoConfig(**_keys(data["video"], set(asdict(VideoConfig())), "video")) if "video" in data else VideoConfig()
+    if isinstance(data.get("decision"), dict):
+        data["decision"].setdefault("spatial_consistency", False)
     decision = DecisionConfig(**_keys(data["decision"], set(asdict(DecisionConfig())), "decision")) if "decision" in data else DecisionConfig()
     overlay = OverlayConfig(**_keys(data["overlay"], set(asdict(OverlayConfig())), "overlay")) if "overlay" in data else OverlayConfig()
     reporting = ReportingConfig(**_keys(data["reporting"], set(asdict(ReportingConfig())), "reporting")) if "reporting" in data else ReportingConfig()

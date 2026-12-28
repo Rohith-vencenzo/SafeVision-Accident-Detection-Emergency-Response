@@ -162,9 +162,10 @@ def attach_location(incident_id: UUID, payload: LocationAttachmentRequest, curre
     incident = db.scalar(select(Incident).where(Incident.id == incident_id).with_for_update())
     if incident is None:
         raise HTTPException(status_code=404, detail="incident not found")
+    data = {**payload.model_dump(mode="json"), "meaning": "phone_current_location_not_crash_location"}
     previous = db.scalar(select(UserAction).where(UserAction.user_id == current.user.id, UserAction.idempotency_key == idempotency_key))
     if previous is not None:
-        if previous.incident_id != incident_id or previous.location_data != payload.model_dump(mode="json"):
+        if previous.incident_id != incident_id or previous.action != "LOCATION_ATTACHED" or previous.location_data != data:
             raise HTTPException(status_code=409, detail="idempotency key was already used")
         return ActionResponse.model_validate(previous)
     if db.scalar(select(UserAction).where(UserAction.incident_id == incident_id, UserAction.user_id == current.user.id, UserAction.action == "PROCEEDED")) is None:
@@ -172,7 +173,6 @@ def attach_location(incident_id: UUID, payload: LocationAttachmentRequest, curre
     now = datetime.now(timezone.utc)
     if payload.captured_at.tzinfo is None or abs((now - payload.captured_at).total_seconds()) > 900:
         raise HTTPException(status_code=422, detail="phone location must include timezone and be captured within 15 minutes")
-    data = {**payload.model_dump(mode="json"), "meaning": "phone_current_location_not_crash_location"}
     action = UserAction(user_id=current.user.id, incident_id=incident.id, idempotency_key=idempotency_key, action="LOCATION_ATTACHED", location_consent=True, location_data=data)
     db.add(action)
     db.commit()

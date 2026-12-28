@@ -5,11 +5,12 @@ t=1s is invisible until the whole clip has been processed. This module lets an
 operator receive an alert at the moment the rules pass instead.
 
 It is strictly opt-in (``--alert-webhook``). Delivery is **best effort**: a
-failed or unreachable webhook is reported but never aborts analysis, never
-changes the published result, and never affects the decision itself.
+failed or unreachable webhook is recorded in diagnostics independently of
+the incident decision.
 """
 
 import json
+from http.client import HTTPException
 import urllib.error
 import urllib.request
 from typing import Any
@@ -32,24 +33,16 @@ class LiveAlertEmitter:
 
         Never raises: an unreachable alert service must not fail an analysis.
         """
-        body = json.dumps(payload, allow_nan=False).encode("utf-8")
-        request = urllib.request.Request(
-            self.url,
-            data=body,
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "X-Detector-Token": self.token,
-                "Accept": "application/json",
-            },
-        )
         try:
+            request = urllib.request.Request(
+                self.url, data=json.dumps(payload, allow_nan=False).encode("utf-8"), method="POST",
+                headers={"Content-Type": "application/json", "X-Detector-Token": self.token,
+                         "Accept": "application/json"},
+            )
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 accepted = 200 <= response.status < 300
                 response.read(_MAX_RESPONSE_BYTES)
-        except urllib.error.HTTPError as error:
-            return False
-        except (urllib.error.URLError, OSError, ValueError):
+        except (urllib.error.URLError, OSError, HTTPException, ValueError):
             return False
         if accepted:
             incident_id = str(payload.get("incident_id", ""))

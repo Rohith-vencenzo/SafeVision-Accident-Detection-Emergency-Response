@@ -58,7 +58,7 @@ def analyze_video(source: Path, config: ProjectConfig, *, output: Path | None = 
     detector parameter supports small offline integration fixtures.
 
     ``live_alert`` is opt-in and only receives an alert when a candidate is
-    confirmed mid-run; the published result is unchanged either way.
+    confirmed mid-run; acceptance is recorded separately from the decision.
     """
     started = perf_counter()
     options = config.inference
@@ -73,8 +73,10 @@ def analyze_video(source: Path, config: ProjectConfig, *, output: Path | None = 
     inference_count = 0
     inference_seconds = 0.0
     strongest: dict[str, Any] | None = None
-    # Retained only for the live alert, and only for the single best frame seen
-    # so far, so the alarm can show the frame that actually triggered it.
+    # Live evidence belongs to one candidate; clip-wide stats remain separate.
+    live_candidate = None
+    live_best = None
+    delivery = []
     strongest_image: Any = None
     alerted_candidates = 0
     # Fresh per invocation, so re-running the SAME clip still raises a new alert
@@ -126,16 +128,22 @@ def analyze_video(source: Path, config: ProjectConfig, *, output: Path | None = 
                     if strongest is None or score > strongest["confidence"]:
                         strongest = {"frame_index": packet.index, "timestamp_seconds": packet.timestamp_seconds,
                                       "confidence": score, "timestamp_source": packet.timestamp_source}
-                        if live_alert is not None:
-                            strongest_image = packet.image
                 # Alert the instant the rules pass, rather than waiting for the
                 # end-of-run publish. Each candidate alerts at most once, and
                 # the confirmation time is this frame's video timestamp.
                 if live_alert is not None:
                     live_state = engine.snapshot()
+                    if live_candidate != live_state["candidate_number"]:
+                        live_candidate = live_state["candidate_number"]
+                        live_best = strongest_image = None
+                    support = engine.last_support
+                    if (support and support.frame_index == packet.index
+                            and (live_best is None or support.confidence > live_best["confidence"])):
+                        live_best = support.as_dict()
+                        strongest_image = packet.image
                     if live_state["state"] == DecisionState.CONFIRMED.value and live_state["confirmed_count"] > alerted_candidates:
                         alerted_candidates = live_state["confirmed_count"]
-                        live_alert.emit({
+                        accepted = live_alert.emit({
                             "schema": "crashpulse_live_alert/1",
                             "run_token": run_token,
                             "source_path": str(source),
@@ -143,11 +151,14 @@ def analyze_video(source: Path, config: ProjectConfig, *, output: Path | None = 
                             "confirmed_count": alerted_candidates,
                             "confirmed_at_seconds": packet.timestamp_seconds,
                             "frame_index": packet.index,
-                            "strongest": strongest,
+                            "strongest": live_best,
+                            "confirmation_evidence": live_state["confirmation_evidence"],
                             "image_jpeg_base64": _encode_jpeg(strongest_image) if strongest_image is not None else None,
                         })
+                        delivery.append({"candidate_number": live_candidate, "webhook_accepted": accepted})
                         if progress:
-                            progress(f"Live alert raised for candidate {alerted_candidates} at video time {packet.timestamp_seconds:.3f}s.")
+                            status = "accepted" if accepted else "unconfirmed"
+                            progress(f"Webhook {status} for candidate {live_candidate} at video time {packet.timestamp_seconds:.3f}s.")
             else:
                 engine.advance(packet.timestamp_seconds)
             if writer is not None or preview is not None:
@@ -168,6 +179,10 @@ def analyze_video(source: Path, config: ProjectConfig, *, output: Path | None = 
         decision_result = engine.finish(last_timestamp or 0.0, complete=complete, reason=reason)
         fingerprint.verify_unchanged(source)
         warnings = reader.warnings + reader.timestamp_warnings()
+        if live_alert is not None:
+            decision_result["decision_diagnostics"]["live_alerts"] = delivery
+            if any(not item["webhook_accepted"] for item in delivery):
+                warnings.append("Live webhook acceptance unconfirmed. Check backend incident history before retrying.")
         nominal_sample_interval = options.frame_stride / reader.info.effective_fps
         if nominal_sample_interval > config.decision.max_sample_gap_seconds + 1e-9:
             warnings.append("Inference cadence exceeds decision.max_sample_gap_seconds; the temporal engine will not infer continuity across those gaps. Reduce stride or deliberately recalibrate temporal settings.")
@@ -211,6 +226,9 @@ def analyze_video(source: Path, config: ProjectConfig, *, output: Path | None = 
                 "Decoder EOF and video metadata cannot prove absence of hidden corruption.",
             ],
         }
+    # Preserve legacy incident identities when association is disabled.
+    if not config.decision.spatial_consistency:
+        result["decision_config"].pop("spatial_consistency")
     # Output writer final validation/release has completed before reporting success.
     prepare_result(result, config, fingerprint)
     publish_result(result, source, timeline, config, fingerprint, started=started, progress=progress)

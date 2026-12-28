@@ -125,6 +125,11 @@ def test_fake_outbox_delivery_is_persisted_without_network(pg_client):
     from app.services.notifications import FakeNotificationSender, dispatch_pending, enqueue_incident_notifications
 
     client, factory, headers = pg_client
+    # The operator owns the incident, but only field reviewers receive pushes.
+    account = {"login_id": "outbox-reviewer", "password": secrets.token_urlsafe(24)}
+    assert client.post("/api/v1/admin/users", headers=headers, json=account).status_code == 201
+    login = client.post("/api/v1/auth/login", json=account)
+    headers = {"Authorization": "Bearer " + login.json()["access_token"]}
     terms = client.get("/api/v1/terms/current", headers=headers).json()
     assert client.post("/api/v1/terms/acceptance", headers=headers, json={"version": terms["version"], "content_sha256": terms["content_sha256"]}).status_code == 201
     token = "outbox-token-" + secrets.token_urlsafe(32)
@@ -140,6 +145,7 @@ def test_fake_outbox_delivery_is_persisted_without_network(pg_client):
         sender = FakeNotificationSender(sent=[])
         assert dispatch_pending(db, sender) == 1
         outbox = db.scalar(select(NotificationOutbox).where(NotificationOutbox.incident_id == incident_id))
+        assert str(outbox.device_id) == device["id"]
         assert outbox.status == "SIMULATED"
         assert len(list(db.scalars(select(NotificationAttempt).where(NotificationAttempt.outbox_id == outbox.id)))) == 1
         assert len(sender.sent) == 1
@@ -230,3 +236,12 @@ def test_incident_action_is_authorized_and_idempotent(pg_client):
     assert detail.json()["status"] == "PROCEEDED"
     with factory() as db:
         assert len(list(db.scalars(select(UserAction).where(UserAction.incident_id == incident_id)))) == 1
+    from datetime import datetime, timezone
+    location = {"latitude": 0.0, "longitude": 0.0, "accuracy_meters": 5,
+                "captured_at": datetime.now(timezone.utc).isoformat(), "consent": True}
+    endpoint = f"/api/v1/incidents/{incident_id}/location"
+    key = {**headers, "Idempotency-Key": "location-once"}
+    saved = client.post(endpoint, headers=key, json=location)
+    assert saved.status_code == 201
+    assert client.post(endpoint, headers=key, json=location).json()["id"] == saved.json()["id"]
+    assert client.post(endpoint, headers=key, json={**location, "latitude": 1.0}).status_code == 409

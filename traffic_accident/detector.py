@@ -35,6 +35,24 @@ def resolve_device(requested: str, torch_module: Any) -> str:
     return str(index)
 
 
+def normalize_contrast(frame: Any) -> Any:
+    """Bounded linear stretch for compressed intensity ranges; retain source pixels for review."""
+    import cv2
+    import numpy as np
+
+    sample = cv2.resize(frame, (96, 54), interpolation=cv2.INTER_AREA)
+    low, high = np.percentile(cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY), (2, 98))
+    spread = high - low
+    # Avoid amplifying almost featureless frames and already broad histograms.
+    if spread < 12 or spread >= 150:
+        return frame
+    gain = min(3.0, 150.0 / spread)
+    # Interpolate the black point correction away as gain approaches unity.
+    offset = (16 - low * gain) * min(1.0, gain - 1)
+    lut = np.clip(np.arange(256) * gain + offset, 0, 255).round().astype(np.uint8)
+    return cv2.LUT(frame, lut)
+
+
 class UltralyticsDetector:
     """Load supplied weights once and reuse the model for all sampled frames."""
 
@@ -50,6 +68,8 @@ class UltralyticsDetector:
     def detect(self, frame: Any) -> list[Detection]:
         """Predict only verified accident-related classes; no tracking/physics claims."""
         try:
+            if self.options.normalize_contrast:
+                frame = normalize_contrast(frame)
             results = self.model.predict(
                 source=frame, conf=self.options.confidence, imgsz=self.options.image_size,
                 device=self.device, classes=list(self.info.accident_class_ids), verbose=False,

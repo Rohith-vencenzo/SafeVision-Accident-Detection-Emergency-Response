@@ -18,6 +18,14 @@ from .observations import Detection
 EPSILON = 1e-9
 
 
+def _iou(a: Detection, b: Detection) -> float:
+    x, y, r, s = a.box_xyxy
+    u, v, w, h = b.box_xyxy
+    intersection = max(0, min(r, w) - max(x, u)) * max(0, min(s, h) - max(y, v))
+    union = (r - x) * (s - y) + (w - u) * (h - v) - intersection
+    return intersection / union if union > 0 else 0.0
+
+
 class DecisionState(StrEnum):
     NORMAL = "NORMAL"
     POSSIBLE = "POSSIBLE"
@@ -88,6 +96,8 @@ class TemporalDecisionEngine:
         self.frames_below_support_threshold = 0
         self.frames_with_only_irrelevant_classes = 0
         self.sampling_gap_breaks = 0
+        self.spatial_breaks = 0
+        self.reassociations = 0
 
     def _transition(self, state: DecisionState, timestamp: float, reason: str) -> None:
         candidate = self._active
@@ -106,7 +116,12 @@ class TemporalDecisionEngine:
             "candidate_number": self._active.number if self._active else None,
             "confirmed_count": len(self.confirmed) + int(self.state == DecisionState.CONFIRMED),
             "rejected_count": len(self.rejected),
+            "confirmation_evidence": dict(self._active.confirmation) if self._active and self._active.confirmation else None,
         }
+
+    @property
+    def last_support(self) -> SupportFrame | None:
+        return self._active.supports[-1] if self._active else None
 
     def advance(self, timestamp_seconds: float) -> None:
         """Advance on decoded frames without treating unsampled frames as negatives."""
@@ -116,7 +131,11 @@ class TemporalDecisionEngine:
                 or timestamp_seconds < 0 or timestamp_seconds < self._clock - EPSILON):
             raise ValueError("Video timestamps must be finite, nonnegative, and monotonic.")
         self._clock = timestamp_seconds
-        if self._active and timestamp_seconds - self._active.supports[-1].timestamp_seconds > self.options.event_gap_seconds + EPSILON:
+        # Only a latched incident can wait for reappearance after an occlusion.
+        timeout = self.options.event_gap_seconds
+        if self.options.spatial_consistency and self.state == DecisionState.CONFIRMED:
+            timeout += min(0.5, self.options.max_sample_gap_seconds)
+        if self._active and timestamp_seconds - self._active.supports[-1].timestamp_seconds > timeout + EPSILON:
             self._close(timestamp_seconds, "gap_timeout", complete=True)
 
     def observe(self, frame_index: int, timestamp_seconds: float, detections: Sequence[Detection],
@@ -136,6 +155,10 @@ class TemporalDecisionEngine:
                 raise ValueError("Observation label does not match the verified checkpoint class mapping.")
             if not math.isfinite(detection.confidence) or not 0 <= detection.confidence <= 1:
                 raise ValueError("Detection confidence must be a finite model score in [0, 1].")
+            if self.options.spatial_consistency:
+                x, y, r, s = detection.box_xyxy
+                if not all(map(math.isfinite, detection.box_xyxy)) or r <= x or s <= y:
+                    raise ValueError("Spatial association requires finite positive-area boxes.")
             relevant.append(detection)
         self.advance(timestamp_seconds)
         self._last_sample_time = timestamp_seconds
@@ -146,6 +169,25 @@ class TemporalDecisionEngine:
             self.frames_below_support_threshold += 1
         if detections and not relevant:
             self.frames_with_only_irrelevant_classes += 1
+        if supports and self.options.spatial_consistency:
+            # Follow one region until confirmation. After impact, vehicles can
+            # separate: preserve ordinary event grouping within the original gap.
+            selected = max(supports, key=lambda box: box.confidence)
+            if self._active:
+                last = self._active.supports[-1]
+                extended = timestamp_seconds - last.timestamp_seconds > self.options.event_gap_seconds + EPSILON
+                if self.state != DecisionState.CONFIRMED or extended:
+                    overlap, match = max(((_iou(previous, box), box) for box in supports for previous in last.detections),
+                                         key=lambda pair: (pair[0], pair[1].confidence))
+                    if overlap < 0.05:
+                        self.spatial_breaks += 1
+                        self._close(timestamp_seconds, "spatial_discontinuity", complete=True)
+                    elif extended:
+                        self.reassociations += 1
+                    else:
+                        selected = match
+            if self.state != DecisionState.CONFIRMED:
+                supports = (selected,)
         if supports and self._active is None:
             self._active = _Candidate(self._next_number)
             self._next_number += 1
@@ -251,7 +293,7 @@ class TemporalDecisionEngine:
             "strongest_frame": strongest.as_dict(),
             "support_frames": [item.as_dict() for item in candidate.supports],
             "timestamp_estimates_used": any(item.timestamp_source == "fps_fallback" for item in candidate.supports),
-            "ended_at_processing_boundary": reason != "gap_timeout",
+            "ended_at_processing_boundary": reason not in {"gap_timeout", "spatial_discontinuity"},
             "processing_boundary_is_partial": not complete,
             "diagnostic_reasons": failed_rules,
             "state_history": candidate.history,
@@ -278,6 +320,8 @@ class TemporalDecisionEngine:
             "incidents": self.confirmed, "rejected_candidates": self.rejected, "unresolved_candidates": self.unresolved,
             "decision_state_history": self.state_history,
             "decision_diagnostics": {"observed_frames": self.observed_frames,
+                                     "spatial_breaks": self.spatial_breaks,
+                                     "confirmed_reassociations": self.reassociations,
                                      "frames_below_support_threshold": self.frames_below_support_threshold,
                                      "frames_with_only_irrelevant_classes": self.frames_with_only_irrelevant_classes,
                                      "sampling_gap_breaks": self.sampling_gap_breaks},

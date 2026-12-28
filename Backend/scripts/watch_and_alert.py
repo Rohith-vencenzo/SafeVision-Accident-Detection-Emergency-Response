@@ -86,9 +86,11 @@ def main() -> None:
             print("no confirmed candidate; nothing to alert")
             continue
         if args.live:
-            # Incidents were already delivered mid-run, so re-ingesting the
-            # finished bundle here would alert the handset a second time.
-            print("live mode    : end-of-run ingest skipped; the alarm was already raised")
+            # A timeout may occur after commit. Never blindly duplicate the alert.
+            attempts = run.result.get("decision_diagnostics", {}).get("live_alerts", [])
+            if len(attempts) != len(run.result["incidents"]) or not all(a["webhook_accepted"] for a in attempts):
+                raise RuntimeError("Live webhook acceptance unconfirmed. Check backend history before retrying.")
+            print("live mode    : webhook accepted; phone delivery unverified")
             continue
 
         with get_session_factory()() as db:

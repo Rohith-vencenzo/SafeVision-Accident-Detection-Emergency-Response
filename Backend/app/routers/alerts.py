@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -37,10 +37,23 @@ SUPPORTED_SCHEMA = "crashpulse_live_alert/1"
 _MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 
+class ConfirmationEvidence(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    observed_frames: int = Field(ge=2)
+    supporting_frames: int = Field(ge=2)
+    support_span_seconds: float = Field(gt=0)
+    current_consecutive_support_frames: int = Field(ge=2)
+    maximum_sample_gap_seconds: float = Field(gt=0)
+    positive_ratio: float = Field(gt=0, le=1)
+    window_start_seconds: float = Field(ge=0)
+    window_end_seconds: float = Field(gt=0)
+    confirmed_at_seconds: float = Field(gt=0)
+
+
 class LiveAlertRequest(BaseModel):
     # Named schema_ because BaseModel already defines a deprecated .schema().
     # The wire format keeps the shorter, documented "schema" key.
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
 
     schema_: str = Field(alias="schema")
     # Identifies one detector invocation. Including it means a retried POST
@@ -53,7 +66,20 @@ class LiveAlertRequest(BaseModel):
     confirmed_at_seconds: float = Field(ge=0)
     frame_index: int = Field(ge=0)
     strongest: dict[str, Any] | None = None
+    confirmation_evidence: ConfirmationEvidence | None = None
     image_jpeg_base64: str | None = None
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        p = self.confirmation_evidence
+        if p and not (
+            p.current_consecutive_support_frames <= p.supporting_frames <= p.observed_frames <= self.frame_index + 1
+            and p.window_end_seconds == p.confirmed_at_seconds == self.confirmed_at_seconds
+            and p.support_span_seconds <= p.window_end_seconds - p.window_start_seconds + 1e-9
+            and abs(p.supporting_frames / p.observed_frames - p.positive_ratio) <= 1e-9
+        ):
+            raise ValueError("Inconsistent confirmation window")
+        return self
 
 
 def _require_token(provided: str | None) -> None:
@@ -138,6 +164,7 @@ def receive_alert(
             "state": "CONFIRMED",
             "incident_id": incident_id,
             "confirmed_at_seconds": payload.confirmed_at_seconds,
+            "confirmation_evidence": payload.confirmation_evidence.model_dump() if payload.confirmation_evidence else None,
             "strongest_frame": payload.strongest or {},
             "evidence_frames": evidence_frames,
             "evidence_status": "live_strongest_frame_only",
