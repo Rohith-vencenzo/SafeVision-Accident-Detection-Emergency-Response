@@ -29,6 +29,8 @@ def incident_identity(result: dict[str, Any], candidate: dict[str, Any]) -> str:
         "decision": result["decision_config"],
         "support_frame_bounds": [candidate["support_frames"][0]["frame_index"], candidate["support_frames"][-1]["frame_index"]],
     }
+    if result["inference_config"].get("normalize_contrast"):
+        basis["inference"]["normalize_contrast"] = True
     encoded = json.dumps(basis, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:24]
 

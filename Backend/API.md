@@ -90,6 +90,18 @@ Location is accepted only after an explicit `PROCEEDED` action, is one-time
 foreground phone location, and is labeled/stored as phone current location. It is
 not camera/crash location.
 
+## Live evidence
+
+`POST /api/v1/detector/alert` uses `X-Detector-Token` and the existing
+`crashpulse_live_alert/1` payload. Its optional `confirmation_evidence` object
+contains `observed_frames`, `supporting_frames`, `support_span_seconds`,
+`current_consecutive_support_frames`, `maximum_sample_gap_seconds`,
+`positive_ratio`, `window_start_seconds`, `window_end_seconds` and
+`confirmed_at_seconds`. Times use the source video clock. The backend checks
+window and count consistency and returns these fields on the matching incident
+in the authenticated result. The live JPEG is the strongest support seen for
+that candidate up to confirmation. HTTP acceptance does not verify FCM delivery.
+
 ## Health
 
 ```text

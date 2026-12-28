@@ -58,6 +58,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--event-min-consecutive", dest="min_consecutive_frames", type=int, help="Minimum current consecutive supporting inferred frames (at least 2)")
     parser.add_argument("--event-max-sample-gap-seconds", dest="max_sample_gap_seconds", type=float, help="Larger gaps reset the confirmation window; no continuity extrapolation")
     parser.add_argument("--event-gap-seconds", dest="event_gap_seconds", type=float, help="Close/group candidates using time since last qualifying support")
+    parser.add_argument("--spatial-consistency", action=argparse.BooleanOptionalAction, default=None,
+                        help="Experimental overlapping-box association and confirmed occlusion recovery")
+    parser.add_argument("--normalize-contrast", action=argparse.BooleanOptionalAction, default=None,
+                        help="Experimental bounded contrast stretch on low-contrast inference frames")
     parser.add_argument("--print-config", action="store_true", help="Print validated config with CLI overrides; diagnostics only")
     parser.add_argument("--check-env", action="store_true", help="Check venv, dependencies, and native imports; diagnostics only")
     parser.add_argument("--check-model", action="store_true", help="Inspect actual task/classes; diagnostics only")
@@ -68,7 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
 def apply_overrides(config: ProjectConfig, args: argparse.Namespace) -> ProjectConfig:
     """Apply only explicitly supplied CLI values, then validate effective options."""
     overrides = {key: getattr(args, key) for key in
-                 ("confidence", "image_size", "frame_stride", "device", "max_frames", "cpu_threads")
+                 ("confidence", "image_size", "frame_stride", "device", "max_frames", "cpu_threads", "normalize_contrast")
                  if getattr(args, key) is not None}
     inference = replace(config.inference, **overrides)
     video_values = {key: getattr(args, key) for key in ("show", "save_output", "fallback_fps")
@@ -89,7 +93,8 @@ def apply_overrides(config: ProjectConfig, args: argparse.Namespace) -> ProjectC
     reporting = replace(config.reporting, **reporting_values)
     decision_values = {key: getattr(args, key) for key in
                        ("support_confidence", "window_seconds", "min_support_frames", "min_support_span_seconds",
-                        "min_positive_ratio", "min_consecutive_frames", "max_sample_gap_seconds", "event_gap_seconds")
+                         "min_positive_ratio", "min_consecutive_frames", "max_sample_gap_seconds", "event_gap_seconds",
+                         "spatial_consistency")
                        if getattr(args, key) is not None}
     decision = replace(config.decision, **decision_values)
     inference.validate()

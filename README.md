@@ -101,10 +101,10 @@ the review surface:
 
 - Raises a **full-screen, ongoing, alarm-category notification** with a
   slide-to-respond gesture that is deliberately hard to dismiss.
-- Shows the **strongest evidence frame** - the image where detection fired - so
-  the reviewer judges an actual picture, not just a sentence of text.
+- Shows the highest-scoring supporting frame and, when available, the temporal
+  confirmation window and surrounding frames in incident detail.
 - Records **Ignore / Mark reviewed / Proceeded** as backend audit actions, attaches
-  optional location **only after an explicit Proceed**, and offers two one-tap
+  phone location only after **Proceed → Share phone location**, and offers two one-tap
   routes to emergency help: **open the dialer with 108 pre-filled**, or **call
   directly** with a dialer fallback if permission is denied.
 
@@ -115,6 +115,10 @@ the review surface:
 > location in the background. No labeled held-out dataset ships with this
 > repository, so real-world accuracy on unseen footage is **not yet
 > established**. See [Section 18](#18-limitations-and-future-work).
+
+See [CrashPulse 2.0 experiments and release limits](docs/crashpulse-2-evaluation.md)
+for the opt-in spatial and contrast controls, paired stress tests, alert timing
+metrics, and measured duplicate-alert tradeoffs.
 
 ---
 

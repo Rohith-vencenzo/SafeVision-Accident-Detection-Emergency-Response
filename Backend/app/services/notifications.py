@@ -77,7 +77,8 @@ def dispatch_pending(db: Session, sender: NotificationSender, limit: int = 50) -
         # an active reviewer - it deliberately does NOT require that user to own
         # the incident. Requiring ownership here silently skipped every queued
         # alert to a second reviewer before it was ever sent.
-        if device is None or incident is None or not device.is_active or recipient is None or not recipient.is_active:
+        if (device is None or incident is None or not device.is_active or recipient is None
+                or not recipient.is_active or recipient.role == "ADMIN"):
             outbox.status = "SKIPPED"
             continue
         outbox.attempts += 1
